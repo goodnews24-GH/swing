@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>스윙 트레이너 Swing Trainer</title>
+<meta name="claude:search" content="휴대전화를 쥐고 스윙하면 동작 센서로 회전 속도, 가속도, 방향, 템포를 추정하는 골프 연습 게임. 목표 세기에 맞춰 다섯 번 스윙해 점수를 얻는다.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#f3f7ef;--fg:#14351f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f2016;--fg:#eef5e8;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f2016;--fg:#eef5e8;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.6 system-ui,sans-serif;text-align:center}
+main{max-width:420px;margin:auto;padding:16px}
+button{font:inherit;padding:14px 22px;border:2px solid var(--fg);border-radius:10px;background:none;color:inherit}
+#big{font-size:30px;font-weight:700;min-height:100px}
+#arrow{font-size:64px;display:inline-block}
+</style></head><body><main>
+<h1>스윙 트레이너<br><small>Swing Trainer</small></h1>
+<p><b>손목끈을 매고 주위를 비운 뒤</b> 휴대전화를 꽉 잡으세요.<br>Use a wrist strap, clear the space and grip firmly.</p>
+<button id="go">센서 시작 · Start</button>
+<div id="big" aria-live="polite"></div>
+<div id="arrow" hidden>↑</div>
+<div id="out"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const ios=typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function';
+const levels=[['약하게 Soft',200],['보통 Medium',350],['강하게 Strong',550]];
+let audio,state='still',still=0,u,yaw,t,samples,peak,shot,total,target,got=false,last;
+function beep(f){const o=audio.createOscillator();o.frequency.value=f;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.15)}
+function next(){
+ if(shot===5){state='off';$('big').textContent=`총점 Total ${total}/500`;$('go').textContent='다시 · Again';$('go').hidden=false;return}
+ target=levels[Math.random()*3|0];state='still';still=0;
+ $('big').innerHTML=`${shot+1}/5 ${target[0]}<br>준비 자세로 정지 · Hold still`;
+}
+$('go').onclick=async()=>{
+ try{
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
+  if(ios&&await DeviceMotionEvent.requestPermission()!=='granted')throw 0;
+  window.addEventListener('devicemotion',motion);
+  shot=total=0;last=0;$('go').hidden=true;$('out').textContent='';$('arrow').hidden=true;next();
+  setTimeout(()=>{if(!got){state='off';$('go').hidden=false;$('big').textContent='센서 신호가 없습니다. No sensor data. Safari/Chrome + HTTPS 필요'}},2500);
+ }catch(e){$('big').textContent='센서 권한이 필요합니다. Sensor access was not allowed.'}
+};
+function motion(e){
+ const r=e.rotationRate,a=e.accelerationIncludingGravity,l=e.acceleration;
+ if(!r||r.alpha===null||!a||a.x===null)return;
+ got=true;
+ const now=performance.now(),dt=last?Math.min(.05,(now-last)/1000):0;last=now;
+ if(state==='off'||state==='wait')return;
+ const w=ios?[r.beta,r.gamma,r.alpha]:[r.alpha,r.beta,r.gamma];
+ const rate=Math.hypot(...w);
+ if(state==='still'){
+  still=rate<20?still+dt:0;
+  if(still>.8){const s=ios?-1:1,m=Math.hypot(a.x,a.y,a.z)||1;u=[a.x,a.y,a.z].map(x=>s*x/m);yaw=0;t=0;samples=[];peak={rate:0};state='ready';beep(880);$('big').textContent='스윙하세요! Swing!'}
+  return;
+ }
+ const k=Math.PI/180,[x,y,z]=w.map(v=>v*k),[p,q,s]=u;
+ u=[p-(y*s-z*q)*dt,q-(z*p-x*s)*dt,s-(x*q-y*p)*dt];
+ const n=Math.hypot(...u);u=u.map(v=>v/n);
+ if(state==='ready'){if(rate<50)return;state='swing'}
+ t+=dt;yaw+=(w[0]*u[0]+w[1]*u[1]+w[2]*u[2])*dt;
+ const acc=l&&l.x!==null?Math.hypot(l.x,l.y,l.z):Math.abs(Math.hypot(a.x,a.y,a.z)-9.8);
+ samples.push({t,rate,acc});
+ if(rate>peak.rate)peak={rate,t,yaw};
+ if(peak.rate>120&&rate<peak.rate*.4&&t-peak.t>.1)result();
+ else if(t>4){state='still';still=0;$('big').textContent='다시 · Try again (정지 hold still)'}
+}
+function result(){
+ state='wait';beep(440);
+ const before=samples.filter(s=>s.t>.2&&s.t<peak.t-.08);
+ const top=before.length?before.reduce((m,s)=>s.rate<m.rate?s:m):null;
+ const tempo=top&&peak.t>top.t?(top.t/(peak.t-top.t)).toFixed(1):'–';
+ const acc=Math.max(...samples.map(s=>s.acc));
+ const dir=Math.round(peak.yaw); // + 왼쪽(반시계), - 오른쪽
+ const err=Math.abs(peak.rate-target[1])/target[1];
+ const score=Math.max(0,Math.round(100-err*100-Math.min(40,Math.abs(dir))));
+ total+=score;shot++;
+ $('big').textContent=`${score}점 pts`;
+ $('arrow').hidden=false;$('arrow').style.transform=`rotate(${Math.max(-60,Math.min(60,-dir))}deg)`;
+ $('out').innerHTML=`<p>방향 Direction: ${Math.abs(dir)<6?'똑바로 Straight':dir>0?'왼쪽 Left '+dir+'°':'오른쪽 Right '+-dir+'°'}<br>회전 속도 Speed: ${Math.round(peak.rate)}°/s (목표 target ${target[1]})<br>손 속도 Hand (추정 est.): ${(peak.rate*k0*.7).toFixed(1)} m/s<br>최대 가속도 Peak accel: ${acc.toFixed(1)} m/s²<br>템포 Tempo: ${tempo} : 1</p><button id="nx">다음 · Next</button>`;
+ $('nx').onclick=()=>{$('out').textContent='';$('arrow').hidden=true;next()};
+}
+const k0=Math.PI/180;
+</script></body></html>
